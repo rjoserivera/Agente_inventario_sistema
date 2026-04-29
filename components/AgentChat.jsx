@@ -1,7 +1,7 @@
 'use client'
 
 import { useChat } from '@ai-sdk/react'
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, forwardRef, useImperativeHandle } from 'react'
 import {
   Bot, X, Send, Minimize2, Maximize2, Trash2,
   CheckCircle, XCircle, AlertTriangle, TrendingUp, Zap
@@ -287,7 +287,7 @@ function MensajeContenido({ content, toolInvocations, onConfirmarPrecios, onConf
 }
 
 // ── Componente Principal: AgentChat ────────────────────────────────────────
-export default function AgentChat({ inventarioContext }) {
+const AgentChat = forwardRef(function AgentChat({ inventarioContext }, ref) {
   const [isOpen, setIsOpen] = useState(false)
   const [isMinimized, setIsMinimized] = useState(false)
   const messagesEndRef = useRef(null)
@@ -300,7 +300,7 @@ export default function AgentChat({ inventarioContext }) {
         {
           id: 'welcome',
           role: 'assistant',
-          content: `¡Hola! Soy **InventBot** 🤖, tu agente de inventario inteligente.\n\nPuedo hacer cosas que el código normal no puede:\n• 🔍 Reconciliar facturas con tu inventario automáticamente\n• 📊 Detectar patrones de venta y alertarte antes de que se acabe el stock\n• 💰 Calcular cambios de precios masivos y aplicarlos con tu confirmación\n\n${
+          content: `¡Hola! Soy **InventBot** 🤖, tu agente de inventario inteligente.\n\nSoy el cerebro central del sistema. Puedo:\n• 🔍 Reconciliar facturas con tu inventario\n• 📊 Detectar patrones de venta y alertarte\n• 💰 Calcular y aplicar cambios de precios\n• 📩 Enviar reportes a Telegram directamente\n\n${
             inventarioContext?.totalCriticos > 0
               ? `⚠️ Tengo **${inventarioContext.totalCriticos} alerta(s) activa(s)** de stock crítico.`
               : '✅ Todo el stock parece estar en orden.'
@@ -308,6 +308,15 @@ export default function AgentChat({ inventarioContext }) {
         },
       ],
     })
+
+  // Exponer método para que componentes externos puedan activar al agente
+  useImperativeHandle(ref, () => ({
+    triggerAgent: (message) => {
+      setIsOpen(true)
+      setIsMinimized(false)
+      append({ role: 'user', content: message })
+    },
+  }))
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -508,4 +517,6 @@ export default function AgentChat({ inventarioContext }) {
       )}
     </>
   )
-}
+})
+
+export default AgentChat

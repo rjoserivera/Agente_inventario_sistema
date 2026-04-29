@@ -1,13 +1,14 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { Upload, Download, RefreshCw, Plus, Edit2, Trash2, Search, X, Package, AlertTriangle, CheckCircle, Activity, FileText, ScanLine } from 'lucide-react'
+import React, { useState, useEffect, useRef } from 'react'
+import { Upload, Download, RefreshCw, Plus, Edit2, Trash2, Search, X, Package, AlertTriangle, CheckCircle, Activity, FileText, ScanLine, Lock, Unlock, Bot } from 'lucide-react'
 import * as api from '@/lib/api'
 import AgentChat from '@/components/AgentChat'
 import FacturasPanel from '@/components/FacturasPanel'
 import VentasPanel from '@/components/VentasPanel'
 import ConfiguracionPanel from '@/components/ConfiguracionPanel'
 import CierreTurnoPanel from '@/components/CierreTurnoPanel'
+import AIInsightsPanel from '@/components/AIInsightsPanel'
 
 export default function InventarioApp() {
   const [activeTab, setActiveTab] = useState('dashboard')
@@ -16,6 +17,10 @@ export default function InventarioApp() {
   const [cargado, setCargado] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [ivaConfig, setIvaConfig] = useState(19)
+  const [turnoAbierto, setTurnoAbierto] = useState(false)
+  const [usuarioActivo, setUsuarioActivo] = useState('')
+  const [seleccionandoUsuario, setSeleccionandoUsuario] = useState(false)
+  const agentRef = useRef(null)
   
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
@@ -28,6 +33,10 @@ export default function InventarioApp() {
   // Cargar datos iniciales (API)
   useEffect(() => {
     cargarDatos()
+    const isAbierto = localStorage.getItem('turnoAbierto') === 'true'
+    setTurnoAbierto(isAbierto)
+    const usuario = localStorage.getItem('usuarioActivo') || ''
+    setUsuarioActivo(usuario)
   }, [])
 
   const cargarDatos = async () => {
@@ -101,6 +110,48 @@ export default function InventarioApp() {
     }
   }
 
+  const USUARIOS = ['Maca', 'Rocío', 'Constanza']
+
+  const handleSeleccionarUsuario = (nombre) => {
+    setUsuarioActivo(nombre)
+    setSeleccionandoUsuario(false)
+    handleIniciarTurnoConUsuario(nombre)
+  }
+
+  const handleIniciarTurno = () => {
+    setSeleccionandoUsuario(true)
+  }
+
+  const handleIniciarTurnoConUsuario = async (nombre) => {
+    localStorage.setItem('turnoAbierto', 'true')
+    localStorage.setItem('usuarioActivo', nombre)
+    setTurnoAbierto(true)
+    try {
+      await api.agregarLog(`Turno iniciado por ${nombre}`)
+      cargarDatos()
+      // Activar al agente para que anuncie el inicio de turno
+      agentRef.current?.triggerAgent(
+        `[SISTEMA] El usuario "${nombre}" acaba de iniciar un nuevo turno de trabajo. Tu trabajo:\n1. Usa la herramienta consultar_ventas_turno o revisa el estado del inventario.\n2. Redacta un mensaje motivador de apertura de turno para enviar a Telegram (incluye la hora, el nombre del cajero, y si hay productos críticos menciónalos).\n3. Envía ese mensaje a Telegram usando la herramienta enviar_telegram.\n4. Registra la acción en insights con el prefijo "🟢 INICIO TURNO".\n5. Confírmame que todo salió bien.`
+      )
+    } catch (e) {
+      console.error(e)
+    }
+  }
+
+  const handleCerrarTurnoLocal = async () => {
+    localStorage.setItem('turnoAbierto', 'false')
+    localStorage.removeItem('usuarioActivo')
+    setTurnoAbierto(false)
+    setUsuarioActivo('')
+    try {
+      await api.agregarLog(`Turno cerrado por ${usuarioActivo || 'Sistema'}`)
+      cargarDatos()
+    } catch (e) {
+      console.error(e)
+    }
+    setActiveTab('dashboard')
+  }
+
   // --- Helpers de UI ---
   const openEditModal = (prod) => {
     setFormProduct(prod)
@@ -153,6 +204,7 @@ export default function InventarioApp() {
             ['facturas','Facturas IA'],
             ['configuracion','Precios e IVA'],
             ['cierre','Cierre Turno'],
+            ['insights','Insights IA'],
             ['alertas','Alertas'],
             ['logs','Logs']
           ].map(([key, label]) => (
@@ -203,11 +255,22 @@ export default function InventarioApp() {
             <h2 className="text-xl font-semibold flex items-center gap-2">
               🛒 Punto de Venta (POS)
             </h2>
-            <VentasPanel 
-              productos={productos} 
-              ivaPorcentaje={ivaConfig}
-              onVentaRealizada={cargarDatos} 
-            />
+            {!turnoAbierto ? (
+              <div className="bg-white dark:bg-gray-800 p-10 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 text-center">
+                <Lock className="w-16 h-16 mx-auto mb-4 text-gray-400" />
+                <h3 className="text-xl font-bold mb-2">Turno Cerrado</h3>
+                <p className="text-gray-500 dark:text-gray-400 mb-6">Debes iniciar tu turno antes de poder registrar ventas.</p>
+                <button onClick={handleIniciarTurno} className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors">
+                  <Unlock className="w-5 h-5 inline-block mr-2"/> Iniciar Turno
+                </button>
+              </div>
+            ) : (
+              <VentasPanel 
+                productos={productos} 
+                ivaPorcentaje={ivaConfig}
+                onVentaRealizada={cargarDatos} 
+              />
+            )}
           </div>
         )}
 
@@ -227,13 +290,29 @@ export default function InventarioApp() {
 
         {/* CIERRE TURNO TAB */}
         {activeTab === 'cierre' && (
-          <CierreTurnoPanel productos={productos} />
+          <CierreTurnoPanel productos={productos} onCerrarTurno={handleCerrarTurnoLocal} usuario={usuarioActivo} onTriggerAgent={(msg) => agentRef.current?.triggerAgent(msg)} />
+        )}
+
+        {/* INSIGHTS IA TAB */}
+        {activeTab === 'insights' && (
+          <AIInsightsPanel />
         )}
 
         {/* DASHBOARD TAB */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
-            <h2 className="text-xl font-semibold">Resumen General</h2>
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-4">
+              <h2 className="text-xl font-semibold">Resumen General</h2>
+              {!turnoAbierto ? (
+                <button onClick={handleIniciarTurno} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg flex items-center gap-2 transition-colors">
+                  <Unlock className="w-4 h-4"/> Iniciar Turno
+                </button>
+              ) : (
+                <span className="px-3 py-1 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 rounded-full text-sm font-bold flex items-center gap-2">
+                  <Unlock className="w-4 h-4"/> Turno Abierto {usuarioActivo ? `— ${usuarioActivo}` : ''}
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
                 <div className="flex justify-between items-start">
@@ -274,6 +353,21 @@ export default function InventarioApp() {
                 </div>
               </div>
             </div>
+
+            {/* Quick Access: AI Insights */}
+            <button
+              onClick={() => setActiveTab('insights')}
+              className="w-full flex items-center gap-4 p-4 bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-950/30 dark:to-purple-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl hover:from-indigo-100 hover:to-purple-100 dark:hover:from-indigo-950/50 dark:hover:to-purple-950/50 transition-all text-left group"
+            >
+              <div className="p-3 bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 rounded-xl group-hover:scale-110 transition-transform">
+                <Bot className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="font-semibold text-indigo-700 dark:text-indigo-300">Ver Actividad del Agente IA</p>
+                <p className="text-sm text-indigo-500 dark:text-indigo-400">Análisis de cierres, alertas de stock y facturas procesadas.</p>
+              </div>
+              <span className="ml-auto text-indigo-400 dark:text-indigo-500 text-lg">→</span>
+            </button>
           </div>
         )}
 
@@ -478,8 +572,36 @@ export default function InventarioApp() {
         </div>
       )}
 
+      {/* Modal Selección de Usuario */}
+      {seleccionandoUsuario && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
+            <div className="p-6 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
+              <div>
+                <h2 className="text-xl font-bold">¿Quién comienza el turno?</h2>
+                <p className="text-sm text-gray-500 mt-0.5">Selecciona tu nombre para iniciar</p>
+              </div>
+              <button onClick={() => setSeleccionandoUsuario(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5"/></button>
+            </div>
+            <div className="p-6 space-y-3">
+              {USUARIOS.map(nombre => (
+                <button
+                  key={nombre}
+                  onClick={() => handleSeleccionarUsuario(nombre)}
+                  className="w-full py-4 px-5 text-left font-semibold text-lg bg-gray-50 dark:bg-gray-700 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-600 dark:hover:text-blue-400 border border-gray-200 dark:border-gray-600 hover:border-blue-300 rounded-xl transition-all flex items-center gap-3"
+                >
+                  <span className="w-10 h-10 bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 rounded-full flex items-center justify-center font-bold text-base">{nombre[0]}</span>
+                  {nombre}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Botón flotante del Agente IA — siempre visible en la esquina inferior derecha */}
       <AgentChat
+        ref={agentRef}
         inventarioContext={{
           totalProductos:  productos.length,
           totalCriticos:   criticalProducts.length,

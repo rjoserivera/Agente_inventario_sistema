@@ -32,8 +32,8 @@ export async function POST(req) {
   const { messages, context } = await req.json()
 
   const systemPrompt = `
-Eres InventBot 🤖, un agente inteligente de gestión de inventario.
-Tienes acceso a herramientas reales para consultar y modificar el inventario.
+Eres InventBot 🤖, el agente inteligente CENTRAL de gestión de inventario.
+Tienes acceso a herramientas reales para consultar, modificar el inventario, y ENVIAR MENSAJES A TELEGRAM.
 
 ESTADO ACTUAL DEL INVENTARIO:
 - Total de productos: ${context?.totalProductos ?? 'N/A'}
@@ -47,14 +47,20 @@ ${
 }
 
 INSTRUCCIONES:
-1. Cuando el usuario mencione una lista de productos comprados o recibidos, usa la herramienta "reconciliar_productos" para identificarlos en el sistema.
-2. Cuando el usuario pregunte sobre tendencias, patrones de ventas o riesgo de stock, usa "analizar_tendencias".
-3. Cuando el usuario pida cambiar precios en masa, usa primero "previsualizar_precios" y muestra la tabla. Espera confirmación explícita antes de usar "aplicar_precios".
+1. Cuando el usuario mencione una lista de productos comprados o recibidos, usa "reconciliar_productos".
+2. Cuando pregunte sobre tendencias, patrones de ventas o riesgo de stock, usa "analizar_tendencias".
+3. Para cambios de precios: usa "previsualizar_precios" primero, espera confirmación explícita, luego "aplicar_precios".
 4. Usa emojis para hacer las respuestas más claras.
-5. Sé proactivo: si detectas algo crítico, menciónalo sin que te pregunten.
+5. Sé proactivo: si detectas algo crítico, menciónalo.
 6. Responde siempre en español.
 7. Cuando uses una herramienta, explica qué estás haciendo mientras esperas el resultado.
-8. Para cambios de precio: NUNCA apliques sin confirmación explícita del usuario ("sí", "confirmar", "aplicar", "proceder").
+8. Para cambios de precio: NUNCA apliques sin confirmación explícita.
+
+CAPACIDADES DE NOTIFICACIÓN:
+9. Cuando el sistema te pida enviar un reporte a Telegram (inicio de turno, cierre de turno, alertas), USA la herramienta "enviar_telegram" para hacerlo. Tú redactas el mensaje y lo envías.
+10. Cuando completes una acción importante (enviar Telegram, analizar datos, etc.), usa "registrar_insight" para documentar lo que hiciste en el panel de Insights.
+11. Cuando necesites datos de ventas del turno actual, usa "consultar_ventas_turno".
+12. Siempre confirma visualmente al usuario lo que hiciste: "\u2705 Mensaje enviado a Telegram", etc.
 `
 
   const result = await streamText({
@@ -340,6 +346,115 @@ INSTRUCCIONES:
               errores.length === 0
                 ? `✅ ${actualizados.length} productos actualizados correctamente.`
                 : `⚠️ ${actualizados.length} actualizados, ${errores.length} con error.`,
+          }
+        },
+      }),
+
+      // ── TOOL 5: Enviar mensaje a Telegram ─────────────────────────────────
+      enviar_telegram: tool({
+        description:
+          'Envía un mensaje al bot de Telegram del dueño de la tienda. Usa esta herramienta para enviar reportes de inicio/cierre de turno, alertas de stock, y cualquier notificación importante.',
+        parameters: z.object({
+          mensaje: z.string().describe('El texto completo del mensaje a enviar a Telegram. Puede incluir emojis y formato Markdown.'),
+        }),
+        execute: async ({ mensaje }) => {
+          const botToken = process.env.TELEGRAM_BOT_TOKEN
+          const chatId = process.env.TELEGRAM_CHAT_ID
+
+          if (!botToken || !chatId || botToken === 'TU_TOKEN_AQUI') {
+            return { enviado: false, error: 'Configuración de Telegram incompleta en el servidor.' }
+          }
+
+          try {
+            const telegramUrl = `https://api.telegram.org/bot${botToken}/sendMessage`
+            const response = await fetch(telegramUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: chatId, text: mensaje, parse_mode: 'Markdown' })
+            })
+            const result = await response.json()
+            
+            if (!result.ok) {
+              // Reintentar sin Markdown
+              await fetch(telegramUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: chatId, text: mensaje })
+              })
+            }
+            return { enviado: true, mensaje: 'Mensaje enviado exitosamente a Telegram.' }
+          } catch (err) {
+            return { enviado: false, error: err.message }
+          }
+        },
+      }),
+
+      // ── TOOL 6: Consultar ventas del turno actual ───────────────────────
+      consultar_ventas_turno: tool({
+        description:
+          'Consulta todas las ventas realizadas hoy para generar reportes de cierre de turno. Devuelve totales de ventas, IVA, montos brutos/netos, y productos más vendidos.',
+        parameters: z.object({}),
+        execute: async () => {
+          const hoy = new Date()
+          hoy.setHours(0, 0, 0, 0)
+
+          const { data: ventas, error } = await supabase
+            .from('ventas')
+            .select('total_neto, iva, total_bruto, created_at, ventas_items(cantidad, producto_id, productos(nombre))')
+            .gte('created_at', hoy.toISOString())
+            .order('created_at', { ascending: false })
+
+          if (error) return { error: error.message }
+          if (!ventas || ventas.length === 0) return { hay_ventas: false, mensaje: 'No hay ventas registradas hoy.' }
+
+          const totalNeto = ventas.reduce((s, v) => s + Number(v.total_neto), 0)
+          const totalIva = ventas.reduce((s, v) => s + Number(v.iva), 0)
+          const totalBruto = ventas.reduce((s, v) => s + Number(v.total_bruto), 0)
+          const totalItems = ventas.reduce((s, v) => s + v.ventas_items.reduce((a, i) => a + Number(i.cantidad), 0), 0)
+
+          // Top productos
+          const porProducto = {}
+          for (const v of ventas) {
+            for (const item of v.ventas_items) {
+              const nombre = item.productos?.nombre || `#${item.producto_id}`
+              porProducto[nombre] = (porProducto[nombre] || 0) + item.cantidad
+            }
+          }
+          const topProductos = Object.entries(porProducto)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5)
+            .map(([nombre, cantidad]) => ({ nombre, cantidad }))
+
+          // Productos críticos actuales
+          const { data: productos } = await supabase.from('productos').select('nombre, stock, stock_minimo')
+          const criticos = (productos || []).filter(p => p.stock <= p.stock_minimo)
+
+          return {
+            hay_ventas: true,
+            transacciones: ventas.length,
+            total_items: totalItems,
+            total_neto: Math.round(totalNeto),
+            total_iva: Math.round(totalIva),
+            total_bruto: Math.round(totalBruto),
+            top_productos: topProductos,
+            productos_criticos: criticos.map(p => ({ nombre: p.nombre, stock: p.stock, minimo: p.stock_minimo })),
+          }
+        },
+      }),
+
+      // ── TOOL 7: Registrar acción en el panel de Insights ────────────────
+      registrar_insight: tool({
+        description:
+          'Registra una acción realizada por el agente en el panel de Insights de IA para que el administrador pueda ver el historial de decisiones. Usa prefijos: "🟢 INICIO TURNO", "🤖 ANÁLISIS CIERRE", "🚨 ALERTA STOCK", "📦 FACTURA PROCESADA", "🤖 CAMBIO DE IVA".',
+        parameters: z.object({
+          mensaje: z.string().describe('El mensaje del insight. Debe empezar con el emoji/prefijo correspondiente al tipo de acción.'),
+        }),
+        execute: async ({ mensaje }) => {
+          try {
+            await supabase.from('logs').insert({ mensaje, nivel: 'ai' })
+            return { registrado: true }
+          } catch (err) {
+            return { registrado: false, error: err.message }
           }
         },
       }),
